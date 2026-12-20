@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import timedelta
 
+import pytest
 from freezegun.api import FrozenDateTimeFactory
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import CONF_URL, STATE_UNAVAILABLE
@@ -12,8 +13,9 @@ from pytest_homeassistant.common import MockConfigEntry, async_fire_time_changed
 from pytest_homeassistant.test_util.aiohttp import AiohttpClientMocker
 
 from custom_components.feed_entries.const import CONF_INTERVAL, CONF_ITEMS, DOMAIN
+from custom_components.feed_entries.feed import parse
 
-from .conftest import RSS, URL
+from .conftest import HTML, RSS, URL
 
 
 async def setup(hass: HomeAssistant) -> MockConfigEntry:
@@ -122,3 +124,36 @@ async def test_a_feed_whose_own_link_isnt_a_web_address_still_gets_its_sensor(
     state = hass.states.get("sensor.example_news")
     assert state is not None
     assert state.attributes["feed_link"] is None
+
+
+async def test_an_unchanged_feed_is_not_parsed_again(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker, freezer: FrozenDateTimeFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    parsed = []
+    monkeypatch.setattr("custom_components.feed_entries.coordinator.parse", lambda body, limit: parsed.append(body) or parse(body, limit))
+    aioclient_mock.get(URL, content=RSS, headers={"ETag": '"v1"'})
+    entry = await setup(hass)
+    aioclient_mock.clear_requests()
+    aioclient_mock.get(URL, status=304)
+
+    await entry.runtime_data.async_refresh()
+
+    assert len(parsed) == 1
+    assert entry.runtime_data.last_update_success
+    assert len(entry.runtime_data.data.entries) == 3
+
+
+async def test_a_body_that_isnt_a_feed_is_asked_for_in_full_next_time(hass: HomeAssistant, aioclient_mock: AiohttpClientMocker) -> None:
+    aioclient_mock.get(URL, content=RSS, headers={"ETag": '"v1"'})
+    entry = await setup(hass)
+    aioclient_mock.clear_requests()
+    aioclient_mock.get(URL, content=HTML, headers={"ETag": '"v2"'})
+    await entry.runtime_data.async_refresh()
+    assert not entry.runtime_data.last_update_success
+
+    aioclient_mock.clear_requests()
+    aioclient_mock.get(URL, content=RSS)
+    await entry.runtime_data.async_refresh()
+
+    assert "If-None-Match" not in aioclient_mock.mock_calls[0][3]
+    assert entry.runtime_data.last_update_success

@@ -29,7 +29,7 @@ from .const import (
     MIN_INTERVAL,
     MIN_ITEMS,
 )
-from .feed import FeedClient, FeedError, NotAFeedError, parse
+from .feed import FeedClient, FeedError, NotAFeedError, parse, shown_url
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -64,15 +64,17 @@ class FeedEntriesConfigFlow(ConfigFlow, domain=DOMAIN):
             self._abort_if_unique_id_configured()
             try:
                 body = await FeedClient(self.hass, url).fetch()
+                # A first fetch asks for the whole feed, so it is never told the feed is unchanged.
+                assert body is not None
                 feed = await self.hass.async_add_executor_job(parse, body, DEFAULT_ITEMS)
             except NotAFeedError as err:
-                _LOGGER.debug("%s is not a feed: %s", url, err)
+                _LOGGER.debug("%s is not a feed: %s", shown_url(url), err)
                 errors["base"] = "not_a_feed"
             except FeedError as err:
-                _LOGGER.debug("%s couldn't be read: %s", url, err)
+                _LOGGER.debug("%s couldn't be read: %s", shown_url(url), err)
                 errors["base"] = "cannot_connect"
             else:
-                title = (user_input.get(CONF_NAME) or "").strip() or feed.title or url
+                title = (user_input.get(CONF_NAME) or "").strip() or feed.title or shown_url(url)
                 return self.async_create_entry(
                     title=title,
                     data={CONF_URL: url},

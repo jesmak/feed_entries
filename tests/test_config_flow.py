@@ -38,6 +38,16 @@ async def test_a_name_given_replaces_the_feeds_title(hass: HomeAssistant, aiocli
     assert result["title"] == "Bulletins"
 
 
+async def test_a_feed_without_a_title_is_named_by_its_address_without_secrets(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
+) -> None:
+    url = "https://reader:secret@news.example.com/feed.xml?token=abc123"
+    aioclient_mock.get(url, content=RSS.replace(b"<title>Example News</title>", b""))
+    result = await start(hass, {CONF_URL: url})
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["title"] == URL
+
+
 async def test_a_page_that_isnt_a_feed_is_refused(hass: HomeAssistant, aioclient_mock: AiohttpClientMocker) -> None:
     aioclient_mock.get(URL, content=HTML)
     result = await start(hass, {CONF_URL: URL})

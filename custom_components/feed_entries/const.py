@@ -22,3 +22,6 @@ TIMEOUT: Final = timedelta(seconds=30)
 ATTR_ENTRIES: Final = "entries"
 ATTR_FEED_TITLE: Final = "feed_title"
 ATTR_FEED_LINK: Final = "feed_link"
+
+# A feed is tens or hundreds of kilobytes. Anything this large is something else, and is not read into memory.
+MAX_SIZE: Final = 5_000_000

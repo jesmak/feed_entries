@@ -18,7 +18,7 @@ import feedparser
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
-from .const import TIMEOUT
+from .const import MAX_SIZE, TIMEOUT
 
 
 class FeedError(Exception):
@@ -43,6 +43,17 @@ def _web_link(value: Any) -> str | None:
     return link if parts.scheme in ("http", "https") and parts.hostname else None
 
 
+def shown_url(url: str) -> str:
+    """The address without what may be secret in it, a user and password or a query's token, for errors and logs."""
+    try:
+        parts = urlsplit(url)
+        host = f"{parts.hostname}:{parts.port}" if parts.port else parts.hostname
+    except ValueError:
+        # A port out of range or a broken IPv6 address, which urllib refuses to take apart.
+        return "an invalid address"
+    return f"{parts.scheme}://{host or ''}{parts.path}"
+
+
 def _time(value: Any) -> datetime | None:
     if isinstance(value, struct_time):
         return datetime(*value[:6], tzinfo=UTC)
@@ -63,10 +74,10 @@ def parse(body: bytes, limit: int) -> Feed:
     entries: list[tuple[datetime | None, dict[str, str]]] = []
     for item in parsed.entries:
         title = (item.get("title") or "").strip()
-        link = (item.get("link") or "").strip()
+        link = _web_link(item.get("link"))
         if not title and not link:
             continue
-        entry = {"id": (item.get("id") or link or title).strip(), "title": title or link}
+        entry = {"id": (item.get("id") or item.get("link") or title).strip(), "title": title or link}
         if link:
             entry["link"] = link
         time = _time(item.get("published_parsed")) or _time(item.get("updated_parsed"))
@@ -92,29 +103,41 @@ class FeedClient:
         self._url = url
         self._etag: str | None = None
         self._modified: str | None = None
-        self._body: bytes | None = None
 
-    async def fetch(self) -> bytes:
-        """The feed's body, the last one again when the server says it hasn't changed."""
+    async def fetch(self) -> bytes | None:
+        """The feed's body, or None when the server says it hasn't changed since the last fetch."""
         headers = {}
-        if self._body is not None:
-            if self._etag:
-                headers["If-None-Match"] = self._etag
-            if self._modified:
-                headers["If-Modified-Since"] = self._modified
+        if self._etag:
+            headers["If-None-Match"] = self._etag
+        if self._modified:
+            headers["If-Modified-Since"] = self._modified
+        failure = None
         try:
             async with async_get_clientsession(self._hass).get(
                 self._url, headers=headers, timeout=aiohttp.ClientTimeout(total=TIMEOUT.total_seconds())
             ) as response:
-                if response.status == 304 and self._body is not None:
-                    return self._body
+                if response.status == 304 and headers:
+                    return None
                 if response.status != 200:
-                    raise FeedError(f"{self._url} answered with status {response.status}")
-                body = await response.read()
+                    raise FeedError(f"{shown_url(self._url)} answered with status {response.status}")
+                body = bytearray()
+                async for chunk in response.content.iter_chunked(64 * 1024):
+                    body += chunk
+                    if len(body) > MAX_SIZE:
+                        raise FeedError(f"{shown_url(self._url)} is larger than {MAX_SIZE // 1_000_000} MB")
                 self._etag = response.headers.get("ETag")
                 self._modified = response.headers.get("Last-Modified")
         except (aiohttp.ClientError, TimeoutError) as err:
-            # A timeout's message is empty, and the coordinator logs only the first failure, so the type is the cause.
-            raise FeedError(f"{self._url} couldn't be reached: {str(err) or type(err).__name__}") from err
-        self._body = body
-        return body
+            # A timeout's message is empty, and the coordinator logs only the first failure, so the type is the cause. Only a
+            # connection error's message is kept, as the others' can name the whole address.
+            # Raised outside the handler, so that aiohttp's error isn't chained to it either.
+            reason = str(err) if isinstance(err, aiohttp.ClientConnectionError) else ""
+            failure = f"{shown_url(self._url)} couldn't be reached: {reason or type(err).__name__}"
+        if failure is not None:
+            raise FeedError(failure)
+        return bytes(body)
+
+    def forget(self) -> None:
+        """Ask for the whole feed next time, as the one last fetched couldn't be used."""
+        self._etag = None
+        self._modified = None
