@@ -1,6 +1,6 @@
 {
     "resources": [
-        "https://raw.githubusercontent.com/jesmak/feeds-card/main/dist/feeds-card.js"
+        "../../hass-cards/feeds-card/dist/feeds-card.js"
     ],
     "clock": "2026-11-12T09:30:00+02:00",
     "states": {
